@@ -1,5 +1,6 @@
 'use client';
 import { useMemo, useState } from 'react';
+import { brandIcon } from '../lib/brand';
 import { ALL_TICKERS, COMPANY_ALIASES, COMPANY_NAMES, matchingGroups, SECTORS, uniqueTickers, type Sector, type Subsector } from '../lib/universe';
 import { heat, percent, PERIODS } from '../lib/format';
 import { SECTOR_PERIODS, type Scope, type StaticSnapshot } from '../lib/snapshot';
@@ -40,7 +41,7 @@ export default function Home(){
   const dailyCount=Object.values(quotes).filter(q=>q.returns['1D']!=null).length;
   const longCount=Object.values(quotes).filter(q=>q.returns['250D']!=null).length;
   return <main className={`app ${theme}`}><div className="shell">
-    <header className="topbar-v2"><div className="brand-v2"><span className="brand-mark-small">✳</span><strong>AI Market Monitor</strong><span className="brand-sep"/> <span>美股 AI 产业链</span></div><div className="top-right"><span><i className="status-dot"/>{dataStatus}</span><span className="updated">美东生成时间 · {generatedEastern(snapshot.generatedAt)}</span><button className="theme-toggle" onClick={()=>setTheme(theme==='light'?'dark':'light')} aria-label={theme==='light'?'切换深色模式':'切换浅色模式'}>{theme==='light'?'☾':'☼'}</button></div></header>
+    <header className="topbar-v2"><div className="brand-v2"><img className="brand-mark-small" src={brandIcon} alt="" width={22} height={22}/><strong>AI Market Monitor</strong><span className="brand-sep"/> <span>美股 AI 产业链</span></div><div className="top-right"><span><i className="status-dot"/>{dataStatus}</span><span className="updated">美东生成时间 · {generatedEastern(snapshot.generatedAt)}</span><button className="theme-toggle" onClick={()=>setTheme(theme==='light'?'dark':'light')} aria-label={theme==='light'?'切换深色模式':'切换浅色模式'}>{theme==='light'?'☾':'☼'}</button></div></header>
     <section className="index-strip" aria-label="指数概览"><Summary title="NASDAQ 100" subtitle="纳斯达克 100" scope={snapshot.benchmarks.NDX}/><Summary title="SOX" subtitle="费城半导体指数" scope={snapshot.benchmarks.SOX}/></section>
     <nav className="main-tabs" aria-label="页面导航"><button className={view==='sectors'?'selected':''} onClick={()=>setView('sectors')}>板块总览</button><button className={view==='stocks'?'selected':''} onClick={()=>setView('stocks')}>成分股行情</button></nav>
     <section className="workspace-v2">{view==='sectors'?<>
