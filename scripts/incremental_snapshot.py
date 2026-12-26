@@ -28,8 +28,10 @@ def valid_number(value):
 
 def cap_matches_close(ref, price):
     cap, shares = ref.get('market_cap'), ref.get('weighted_shares_outstanding')
+    # The quote comes from the market-data bar. This is only a check of whether
+    # the vendor's reported capitalization corresponds to that same close.
     return (valid_number(price) and valid_number(cap) and valid_number(shares)
-            and abs(cap / shares / price - 1) < .005)
+            and abs(cap - shares * price) / (shares * price) < .005)
 
 
 def validate_response(body, label):
@@ -83,6 +85,7 @@ def apply_update(base, asof, prices, refs, benchmarks, actions, tickers, generat
                     point['close'] *= factor
             adjusted.append({'ticker':ticker,'date':event['execution_date'],'factor':factor})
     cap_issues = []
+    cap_mismatch = []
     old_ids = base.get('incremental', {}).get('securityIdentifiers', baseline_refs or {})
     security_ids = dict(old_ids)
     for ticker in tickers:
@@ -101,11 +104,9 @@ def apply_update(base, asof, prices, refs, benchmarks, actions, tickers, generat
         if not identifiers:raise ValueError(f'{ticker}: security identifiers unavailable')
         security_ids[ticker]=identifiers
         cap, shares = ref.get('market_cap'), ref.get('weighted_shares_outstanding')
-        market_cap = None
-        if cap_matches_close(ref,price):
-            market_cap = cap
-        else:
-            cap_issues.append(ticker)
+        market_cap = cap if valid_number(cap) else None
+        if market_cap is None: cap_issues.append(ticker)
+        elif not cap_matches_close(ref,price): cap_mismatch.append(ticker)
         if any(p['date'] >= asof for p in histories[ticker]):
             raise ValueError(f'{ticker}: base history overlaps target date')
         histories[ticker].append({'date':asof,'close':price,'marketCap':market_cap})
@@ -119,8 +120,8 @@ def apply_update(base, asof, prices, refs, benchmarks, actions, tickers, generat
               'incremental':{'baseDate':previous,'observedSplitEvents':observed,
                   'securityIdentifiers':security_ids,
                   'splitBaselineNote':'First run records recent splits already reflected in base; older late corrections need periodic audit.',
-                  'marketCapProvenance':'Vendor-reported dated market cap; no point-in-time filing verification; do not assume backtest-ready.',
-                  'adjustedForNewSplits':adjusted,'missingMarketCaps':cap_issues}}
+                  'marketCapProvenance':'Vendor-reported market cap, possibly delayed; effective date and historical weight validity unverified.',
+                  'adjustedForNewSplits':adjusted,'missingMarketCaps':cap_issues,'marketCapTimingWarnings':cap_mismatch}}
     return result
 
 
@@ -128,11 +129,20 @@ def fetch(source,label,path,params):
     body,_ = collector.api(source,label,path,params)
     return body
 
+def archive_unready(label):
+    """Preserve an early successful response without reusing it as ready data."""
+    cache=collector.RAW/'massive'/(label+'.json')
+    if cache.exists():
+        folder=cache.parent/'unready';folder.mkdir(parents=True,exist_ok=True)
+        stamp=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        cache.replace(folder/(label+'_'+stamp+'.json'))
+
 
 def main():
     parser=argparse.ArgumentParser(description='Manually collect one completed trading session; no deployment.')
     parser.add_argument('--as-of',required=True,help='Completed US trading date, YYYY-MM-DD')
     parser.add_argument('--base',help='Prior retained normalized snapshot date')
+    parser.add_argument('--historical',action='store_true',help='Use dated benchmark history for a missed session')
     args=parser.parse_args()
     date=dt.date.fromisoformat(args.as_of);asof=date.isoformat()
     if dt.datetime.now(ET) < dt.datetime.combine(date+dt.timedelta(days=1),dt.time(0,0),ET):
@@ -164,17 +174,23 @@ def main():
     while day<=date:
         if day.weekday()<5:weekdays.append(day.isoformat())
         day+=dt.timedelta(days=1)
-    benchmarks={}; new_sessions=None
+    benchmarks={}; benchmark_labels={}; new_sessions=None
     for name in ('NDX','SOX'):
         ticker='I:'+name
         # When there is exactly one intervening weekday, the official previous-day
         # endpoint confirms the session without relying on range endpoint timing.
-        if weekdays==[asof]:
-            body=fetch('massive','previous_'+name,'/v2/aggs/ticker/'+ticker+'/prev',{'adjusted':'true'})
+        if weekdays==[asof] and not args.historical:
+            label='previous_'+name
+            body=fetch('massive',label,'/v2/aggs/ticker/'+ticker+'/prev',{'adjusted':'true'})
         else:
-            body=fetch('massive','incremental_benchmark_'+name+'_'+next_day+'_'+asof,'/v2/aggs/ticker/'+ticker+'/range/1/day/'+next_day+'/'+asof,{'adjusted':'true','sort':'asc','limit':5000})
-        rows=validate_response(body,ticker)
-        if body.get('ticker') != ticker:raise SystemExit(ticker+': incorrect ticker')
+            label='incremental_benchmark_'+name+'_'+next_day+'_'+asof
+            body=fetch('massive',label,'/v2/aggs/ticker/'+ticker+'/range/1/day/'+next_day+'/'+asof,{'adjusted':'true','sort':'asc','limit':5000})
+        benchmark_labels[name]=label
+        try:rows=validate_response(body,ticker)
+        except ValueError:
+            archive_unready(label);raise
+        if body.get('ticker') != ticker:
+            archive_unready(label);raise SystemExit(ticker+': incorrect ticker')
         days={}
         for row in rows:
             day=session(row['t'])
@@ -183,11 +199,17 @@ def main():
                 days[day]=row.get('c')
         if new_sessions is None:new_sessions=sorted(days)
         if sorted(days)!=[asof] or new_sessions!=[asof]:
+            archive_unready(label)
             raise SystemExit('Expected exactly one new trading day; run missed sessions in order, or verify holiday/benchmark data.')
         benchmarks[ticker]=days[asof]
-    group=fetch('massive','grouped_'+asof,'/v2/aggs/grouped/locale/us/market/stocks/'+asof,{'adjusted':'true'})
-    rows=validate_response(group,'grouped')
-    if group.get('adjusted') is not True or not rows:raise SystemExit('Grouped data is empty or not split-adjusted.')
+    group_label='grouped_'+asof
+    group=fetch('massive',group_label,'/v2/aggs/grouped/locale/us/market/stocks/'+asof,{'adjusted':'true'})
+    try:rows=validate_response(group,'grouped')
+    except ValueError:
+        archive_unready(group_label);raise
+    if group.get('adjusted') is not True or not rows:
+        archive_unready(group_label)
+        raise SystemExit('Grouped data is empty or not split-adjusted.')
     prices={}
     for row in rows:
         symbol=row.get('T')
@@ -195,30 +217,37 @@ def main():
         if symbol and session(row['t'])==asof:prices[symbol]=row.get('c')
     tickers=universe()
     missing=[t for t in tickers if t not in prices and not (t in INACTIVE and asof>=INACTIVE[t])]
-    if missing:raise SystemExit('Missing active-stock prices: '+', '.join(missing))
+    if missing:
+        archive_unready(group_label)
+        raise SystemExit('Missing active-stock prices: '+', '.join(missing))
     start=(dt.date.fromisoformat(previous)-dt.timedelta(days=30)).isoformat()
     splitdata=fetch('massive','incremental_splits_'+start+'_'+asof,'/stocks/v1/splits',{'execution_date.gte':start,'execution_date.lte':asof,'limit':1000,'sort':'execution_date.asc'})
-    actions=validate_response(splitdata,'splits')
+    try:actions=validate_response(splitdata,'splits')
+    except ValueError:
+        archive_unready('incremental_splits_'+start+'_'+asof);raise
     refs={}
     for ticker in tickers:
         if ticker not in prices:continue
-        # Preserve stale successful responses for audit, then refresh on a later run.
-        cache=collector.RAW/'massive'/('reference_'+ticker+'.json')
-        if cache.exists():
-            cached=json.loads(cache.read_text()).get('results',{})
-            if not cap_matches_close(cached,prices[ticker]):
-                archive=collector.RAW/'massive'/'superseded';archive.mkdir(parents=True,exist_ok=True)
-                stamp=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-                cache.replace(archive/(cache.stem+'_'+stamp+'.json'))
         data=fetch('massive','reference_'+ticker,'/v3/reference/tickers/'+ticker,{'date':asof})
         if not isinstance(data,dict) or data.get('status') not in {'OK','DELAYED'} or not isinstance(data.get('results'),dict):
+            archive_unready('reference_'+ticker)
             raise SystemExit(ticker+': reference unavailable; retry reuses successful cached responses.')
         refs[ticker]=data['results']
-        if not cap_matches_close(refs[ticker],prices[ticker]):
-            raise SystemExit(ticker+': vendor market cap does not match target closing price; keeping the previous published snapshot.')
+        if refs[ticker].get('ticker')!=ticker:
+            archive_unready('reference_'+ticker);raise SystemExit(ticker+': reference ticker mismatch')
+    for ticker in ('NVDA','AAOI','TSM'):
+        if ticker not in tickers:continue
+        if ticker not in prices:raise SystemExit(ticker+': independent closing-price check unavailable.')
+        sample=fetch('massive','verify_close_'+ticker,'/v1/open-close/'+ticker+'/'+asof,{'adjusted':'true'})
+        if (not isinstance(sample,dict) or sample.get('status') not in {'OK','DELAYED'}
+            or sample.get('symbol')!=ticker or sample.get('from')!=asof or not valid_number(sample.get('close'))
+            or abs(sample['close']/prices[ticker]-1)>1e-6):
+            archive_unready('verify_close_'+ticker)
+            raise SystemExit(ticker+': grouped and independent closing-price data do not match.')
     now=dt.datetime.now(dt.timezone.utc).isoformat()
     try: result=apply_update(base,asof,prices,refs,benchmarks,actions,tickers,now,baseline_refs)
     except ValueError as exc:raise SystemExit(str(exc)) from exc
+    result['incremental']['benchmarkLabels']=benchmark_labels
     folder.mkdir(parents=True,exist_ok=True)
     temp=target.with_suffix('.tmp');temp.write_text(json.dumps(result,ensure_ascii=False,indent=2));temp.replace(target)
     report=ROOT/'data/reports'/('incremental_'+asof+'.json')
@@ -226,7 +255,7 @@ def main():
     report.write_text(json.dumps({'asOf':asof,'base':previous,'stockPrices':sum(t in prices for t in tickers),
         'total':len(tickers),'inactive':[t for t in tickers if t not in prices],
         **result['incremental']},ensure_ascii=False,indent=2))
-    print(f'Normalized {asof}; missing verified market caps: {len(result["incremental"]["missingMarketCaps"])}.')
+    print(f'Normalized {asof}; missing market caps: {len(result["incremental"]["missingMarketCaps"])}; timing/consistency warnings: {len(result["incremental"]["marketCapTimingWarnings"])}.')
     print('Vendor market caps are retained as observations; historical weight validity is not yet verified.')
     subprocess.run(['npm','run','snapshot:calculate','--',asof],cwd=ROOT,check=True)
     print('Static data generated locally. No deployment or scheduled updates were started.')

@@ -10,3 +10,9 @@ data/raw/
 data/normalized/
 data/calculated/
 data/reports/
+
+# Local launchd paths and generated artifacts (tracked empty templates stay unchanged)
+/config/*.plist
+/tsconfig.tsbuildinfo
+/data/snapshot.json
+/preview.js

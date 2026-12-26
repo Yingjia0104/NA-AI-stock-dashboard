@@ -1,10 +1,13 @@
 import type { Period, Quote, DailyPoint } from './provider';
-import { advanceRatio } from './index-engine';
+import { advanceRatio, dailyIndexReturn, compoundReturns } from './index-engine';
 import { ALL_TICKERS, SECTORS, uniqueTickers } from './universe';
 
 export type Returns = Partial<Record<Period,number|null>>;
 export type Scope = { returns:Returns; breadth:number|null; breadthValid?:number; breadthTotal?:number };
+export const SECTOR_PERIODS = ['1D','5D','10D','20D'] as const;
+export type SectorWeights = { asOf:string; method:string; days:string[]; weights:Record<string,Record<string,{cap:number;path:string;retrieved:string}>> };
 export type StaticSnapshot = {
+  sectorReturnMethod?:string;
   asOf:string|null; source:string|null; generatedAt:string|null;
   quotes:Record<string,Quote>; core:Scope;
   sectors:Record<string,Scope>; groups:Record<string,Scope>;
@@ -20,7 +23,7 @@ export const emptySnapshot:StaticSnapshot={asOf:null,source:null,generatedAt:nul
 
 /** Every period is tied to the same explicit exchange session calendar.
  * A missing session, zero price, or unavailable starting date produces null. */
-export function calculateSnapshot(input:NormalizedInput):StaticSnapshot {
+export function calculateSnapshot(input:NormalizedInput,sectorWeights?:SectorWeights):StaticSnapshot {
   const sessions=[...new Set(input.sessions.filter(d=>d<=input.asOf))].sort();
   if(sessions.at(-1)!==input.asOf) throw new Error('asOf must be a trading session');
   const last=sessions.length-1, currentYear=input.asOf.slice(0,4);
@@ -47,9 +50,22 @@ export function calculateSnapshot(input:NormalizedInput):StaticSnapshot {
     returns.YTD=stockReturn(ticker,ytdBase);
     quotes[ticker]={ticker,price:valid(current?.close)?current.close:null,marketCap:valid(current?.marketCap)?current.marketCap:null,returns,updatedAt:input.asOf};
   }
+  if(sectorWeights && (sectorWeights.asOf!==input.asOf || sectorWeights.method!=='massive-verified-archive-prior-close-v1' || JSON.stringify(sectorWeights.days)!==JSON.stringify(sessions.slice(-21,-1)))) throw new Error('Invalid sector weights provenance');
   const scope=(members:string[]):Scope=>{
     const dailyReturns=members.map(t=>quotes[t]?.returns['1D']??null);
-    return {returns:{},breadth:advanceRatio(dailyReturns),breadthValid:dailyReturns.filter(x=>x!==null&&Number.isFinite(x)).length,breadthTotal:members.length};
+    const returns:Returns={};
+    if(sectorWeights){
+      const active=[...new Set(members)].filter(t=>t!=='CYBR'||input.asOf<'2026-02-11');
+      const daily:Array<number|null>=[];
+      for(let i=Math.max(1,last-19);i<=last;i++){
+        const a=sessions[i-1],b=sessions[i];
+        const previous:Record<string,DailyPoint|undefined>={},current:Record<string,DailyPoint|undefined>={};
+        for(const t of active){const p=map[t]?.[a];const cap=sectorWeights.weights[a]?.[t]?.cap;previous[t]=p?{...p,marketCap:cap??null}:undefined;current[t]=map[t]?.[b];}
+        daily.push(dailyIndexReturn(active,previous,current));
+      }
+      for(const p of SECTOR_PERIODS){const n=Number(p.slice(0,-1));returns[p]=daily.length>=n?compoundReturns(daily.slice(-n)):null;}
+    }
+    return {returns,breadth:advanceRatio(dailyReturns),breadthValid:dailyReturns.filter(x=>x!==null&&Number.isFinite(x)).length,breadthTotal:members.length};
   };
   const sectors:Record<string,Scope>={},groups:Record<string,Scope>={};
   for(const sector of SECTORS) {
@@ -63,5 +79,5 @@ export function calculateSnapshot(input:NormalizedInput):StaticSnapshot {
     returns.YTD=stockReturn('I:'+ticker,ytdBase);
     benchmarks[ticker]={returns,breadth:null};
   }
-  return {asOf:input.asOf,source:input.source,generatedAt:input.generatedAt,quotes,core:blankScope(),sectors,groups,benchmarks};
+  return {asOf:input.asOf,source:input.source,generatedAt:input.generatedAt,quotes,core:blankScope(),sectors,groups,benchmarks,...(sectorWeights?{sectorReturnMethod:sectorWeights.method}:{})};
 }

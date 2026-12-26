@@ -38,6 +38,10 @@ except ValueError as e:assert 'historical split' in str(e)
 else:raise AssertionError('Late split must be reviewed')
 with tempfile.TemporaryDirectory() as td:
     m.ROOT=Path(td);m.collector.REPORTS=m.ROOT/'data/reports';m.collector.REPORTS.mkdir(parents=True)
+    m.collector.RAW=m.ROOT/'archive_test';(m.collector.RAW/'massive').mkdir(parents=True)
+    early=m.collector.RAW/'massive/previous_NDX.json';early.write_text('{"status":"OK"}')
+    m.archive_unready('previous_NDX')
+    assert not early.exists() and len(list((early.parent/'unready').glob('previous_NDX_*.json')))==1
     folder=m.ROOT/'data/normalized/massive';folder.mkdir(parents=True)
     (folder/'2026-12-03.json').write_text(json.dumps(base))
     m.universe=lambda:['A']
@@ -67,11 +71,19 @@ with tempfile.TemporaryDirectory() as td:
         if label=='reference_A':result={'status':'OK','results':{**refs['A'],'market_cap':500}}
         return result
     m.fetch=stale
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):m.main()
-    except SystemExit as e:assert 'market cap does not match' in str(e)
-    else:raise AssertionError('Stale market caps must prevent publication')
-    assert json.loads((folder/'2026-12-04.json').read_text())['histories']==result['histories']
+    with contextlib.redirect_stdout(io.StringIO()):m.main()
+    revised=json.loads((folder/'2026-12-04.json').read_text())
+    assert revised['histories']['A'][-1]['marketCap']==500
+    assert revised['incremental']['marketCapTimingWarnings']==['A']
+    def historical(source,label,path,params):
+        if label.startswith('incremental_benchmark_'):
+            name=label.split('_')[2];ticker='I:'+name
+            return {'status':'OK','ticker':ticker,'results':[{'t':ts('2026-12-04'),'c':bench[ticker]}]}
+        return fake(source,label,path,params)
+    m.fetch=historical;sys.argv=['incremental_snapshot.py','--as-of','2026-12-04','--historical']
+    with contextlib.redirect_stdout(io.StringIO()):m.main()
+    revised=json.loads((folder/'2026-12-04.json').read_text())
+    assert revised['incremental']['benchmarkLabels']['NDX'].startswith('incremental_benchmark_NDX_')
     (folder/'2026-12-04.json').unlink()
     earlier=copy.deepcopy(base);earlier['asOf']='2026-12-01'
     (folder/'2026-12-01.json').write_text(json.dumps(earlier))

@@ -1,0 +1,7 @@
+# AI Market Monitor development workflow
+
+- Plan and confirm requirements in the design conversation; implement in the existing Codex development conversation.
+- Every iteration must include data/coverage validation, regression tests, a local or staged UI check, and a documented release result. Verify the production URL and deployment identity before updating the local daily-publisher baseline. Do not promote a build that fails validation.
+- After acceptance, commit the scoped source, tests and documentation and synchronize to the existing Git remote. Confirm the remote commit is present and report the commit ID and any blockers. Keep manual code releases separate from daily market-data updates.
+- This repository is public. Never commit live market data or generated bundles that include it, the raw/normalized/calculated/private data or reports, databases, credentials, local launchd plists, account-specific private deployment configuration, or build artifacts. The tracked snapshot and preview files are empty-data templates; keep actual local generated files out of the index. Explicitly stage only reviewed source paths, inspect the staged diff and scan for secrets. Do not force-push or overwrite unrelated work.
+- Preserve the automatic updater; validate prices, security identity, market-calendar alignment, prior-day weights, missing observations, benchmark and arithmetic. Current constituents and historical-backfill limitations must be labeled.

@@ -108,12 +108,22 @@ def universe():
 def main():
     global RAW,ASOF
     p=argparse.ArgumentParser()
-    p.add_argument('mode',choices=['grouped','boundary','history','benchmarks','benchmark-reference','capcheck','reference','marketcapcheck','capearlier','fmp-errors','retry-transient','identitycheck','everpure','incremental-probe','staged-reference','index-previous-probe','cap-timing-probe'])
+    p.add_argument('mode',choices=['grouped','boundary','history','benchmarks','benchmark-reference','capcheck','reference','marketcapcheck','capearlier','fmp-errors','retry-transient','identitycheck','everpure','incremental-probe','staged-reference','index-previous-probe','cap-timing-probe','cap-recheck','fmp-shortcap-recheck','close-recheck'])
     p.add_argument('--as-of',required=True)
     args=p.parse_args();as_of=dt.date.fromisoformat(args.as_of)
     ASOF=args.as_of
     RAW=RAW/args.as_of
-    if args.mode=='cap-timing-probe':
+    if args.mode=='close-recheck':
+        for ticker in ('NVDA','AAOI','TSM'):
+            api('massive','verify_close_'+ticker,'/v1/open-close/'+ticker+'/'+args.as_of,{'adjusted':'true'})
+    elif args.mode=='fmp-shortcap-recheck':
+        start=(as_of-dt.timedelta(days=14)).isoformat()
+        for ticker in ('NVDA','AAOI','TSM'):
+            api('fmp','shortcap_recheck_'+ticker,'/stable/historical-market-capitalization',{'symbol':ticker,'from':start,'to':args.as_of})
+    elif args.mode=='cap-recheck':
+        for ticker in ('NVDA','AAOI','TSM'):
+            api('massive','recheck_20261208_'+ticker,'/v3/reference/tickers/'+ticker,{'date':args.as_of})
+    elif args.mode=='cap-timing-probe':
         next_date=(as_of+dt.timedelta(days=1)).isoformat()
         for ticker in ('NVDA','AAOI'):
             api('massive','reference_timing_'+ticker+'_'+next_date,'/v3/reference/tickers/'+ticker,{'date':next_date})
